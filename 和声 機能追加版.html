@@ -1,0 +1,722 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Auto Harmony2</title>
+
+<style>
+body{font-family:monospace;padding:20px}
+input{width:420px;font-size:16px}
+button{padding:10px;margin:5px}
+textarea{width:420px;font-size:18px}
+
+#suggest{
+ position:absolute;
+ left:0;
+ top:0;
+ background:white;
+ border:1px solid #ccc;
+ font-size:16px;
+ max-height:150px;
+ overflow-y:auto;
+ z-index:1000;
+}
+
+#suggest div{
+ padding:4px 8px;
+ cursor:pointer;
+}
+
+#suggest div:hover{
+ background:#eee;
+}
+
+#mirror{
+ position:absolute;
+ visibility:hidden;
+ white-space:pre-wrap;
+ word-wrap:break-word;
+}
+
+#editor{
+ position:relative;
+ width:420px;
+}
+
+</style>
+</head>
+
+<body>
+
+<h2>Auto Harmony Generator 改</h2>
+
+<div id="editor">
+<textarea id="prog" rows="12" cols="60">
+C G/B Am F
+</textarea>
+
+<div id="suggest"></div>
+</div>
+
+<div id="mirror"></div>
+
+<br><br>
+BPM:
+<input id="bpm" value="120" style="width:80px">
+<br><br>
+
+<button onclick="run()">generate</button>
+<button onclick="play()">play</button>
+<label>
+<input type="checkbox" id="autoOmit1">
+auto omit1 (四和音以上でルート省略)
+</label>
+
+<pre id="out"></pre>
+
+<hr>
+
+<h3>使い方</h3>
+
+<ul id="usage">
+<li>コードは手入力で入れてね。サジェストが出るよ。</li>
+<li>分数コードは/を打ってその後ろに大文字で音階を書いてね。</li>
+<li>Generateを押すとボイシングを表示、そのあとplayを押して再生だよ。</li>
+<li>スペースで区切ってね。改行もスペースと同じ扱いだよ。</li>
+<li>和音の後ろ（/の前）に()を書いて、テンションとomitを設定できるよ。,で区切ってね</li>
+
+</ul>
+
+<script>
+
+let prog=document.getElementById("prog")
+let suggest=document.getElementById("suggest")
+let mirror=document.getElementById("mirror")
+let selectedIndex=-1
+
+const pitchNames={
+1:"C",2:"Db",3:"D",4:"Eb",5:"E",6:"F",
+7:"Gb",8:"G",9:"Ab",10:"A",11:"Bb",12:"B"
+}
+
+const rootMap={
+C:1,"C#":2,"Db":2,
+D:3,"D#":4,"Eb":4,
+E:5,
+F:6,"F#":7,"Gb":7,
+G:8,"G#":9,"Ab":9,
+A:10,"A#":11,"Bb":11,
+B:12
+}
+
+const qualities=["","m","7","m7","maj7","dim","m7-5","dim7","aug","aug7","sus2","sus4","7sus2","7sus4"]
+
+const roots=[
+"C","Db","D","Eb","E","F",
+"Gb","G","Ab","A","Bb","B"
+]
+
+function parseSlashChord(name){
+ let p=name.split("/")
+ return {chord:p[0],bass:p[1]||null}
+}
+
+function buildChord(name){
+
+ let parsed=parseSlashChord(name)
+ name=parsed.chord
+
+ let m=name.match(/^([A-G](?:#|b)?)/)
+ if(!m) return null
+
+ let root=rootMap[m[1]]
+ let rest=name.slice(m[1].length)
+
+let triad=[0,4,7]
+
+
+// 通常sus
+if(rest.includes("sus2"))triad=[0,2,7]
+else if(rest.includes("sus4"))triad=[0,5,7]
+//実装保留 else if(rest.startsWith("5")&&!rest.includes("-5")&&!rest.includes("b5"))triad=[0,4,7]
+
+// その他
+else if(rest.startsWith("m")&&!rest.startsWith("maj")&&!rest.includes("-5"))triad=[0,3,7]
+else if(rest.startsWith("dim")||rest.includes("-5")||rest.includes("b5"))triad=[0,3,6]
+else if(rest.startsWith("aug"))triad=[0,4,8]
+ 
+
+ let notes=[...triad]
+
+ if(rest.includes("M7")||rest.includes("maj7"))notes.push(11)
+ else if(rest.includes("dim7"))notes.push(9)
+ else if(rest.includes("7")||rest.includes("7sus"))notes.push(10)
+ else if(rest.includes("add9"))notes.push(2)
+ else if(rest.includes("6"))notes.push(9)
+ 
+
+ let tension=name.match(/\((.*?)\)/)
+
+ let omit=[]
+
+ if(tension){
+
+  let list=tension[1].split(",")
+
+  for(let t of list){
+
+   t=t.trim()
+
+   if(t==="omit1")omit.push(0)
+   else if(t==="omit3")omit.push(1)
+   else if(t==="omit5")omit.push(2)
+   
+   else if(t==="b9")notes.push(13)
+   else if(t==="9")notes.push(14)
+   else if(t==="#9")notes.push(15)
+   
+   else if(t==="11")notes.push(17)
+   else if(t==="#11")notes.push(18)
+   
+   else if(t==="b13")notes.push(20)
+   else if(t==="13")notes.push(21)
+   
+
+  }
+
+ }
+
+ for(let o of omit){
+
+  if(o<triad.length){
+
+   let val=triad[o]
+
+   notes=notes.filter(n=>n!==val)
+
+  }
+
+ }
+
+ let result=notes.map(i=>(root+i-1)%12+1)
+
+ return [...new Set(result)]
+
+}
+
+function sortAsc(a){
+ return [...a].sort((x,y)=>x-y)
+}
+
+function rotateRight(a){
+ return [a[a.length-1],...a.slice(0,a.length-1)]
+}
+
+function voiceLead(prev,next){
+
+ prev=sortAsc(prev)
+ next=sortAsc(next)
+
+ let A=Math.max(...next)
+
+ let B=prev[0]
+ let C=prev[prev.length-1]
+
+ let B2=B
+ let C2=C
+
+ if(A>=7){
+  B2=B+12
+  if(B>=7)B2-=12
+ }
+ else{
+  C2=C-12
+ }
+
+ let dB=Math.abs(A-B2)
+ let dC=Math.abs(A-C2)
+
+ if(dB<dC)prev=rotateRight(prev)
+
+ return prev
+
+}
+
+function getBassPitch(token){
+
+ let p=parseSlashChord(token)
+
+ if(p.bass)return rootMap[p.bass]
+
+ let m=p.chord.match(/^([A-G](#|b)?)/)
+
+ return rootMap[m[1]]
+
+}
+
+function chooseBassMidi(pitch,center){
+
+ let base=(2+1)*12+(pitch-1)
+
+ let up=base
+ while(up<center)up+=12
+
+ let down=up-12
+
+ let dUp=Math.abs(up-center)
+ let dDown=Math.abs(down-center)
+
+ let centerPitch=(center%12)+1
+ let tritone=(centerPitch+6-1)%12+1
+
+ if(pitch===tritone)return up
+
+ return dUp<dDown?up:down
+
+}
+
+function midi(p,o){
+ return (o+1)*12+(p-1)
+}
+
+function name(p,o){
+ return pitchNames[p]+o
+}
+
+let resultMidi=[]
+let bassMidi=[]
+
+function run(){
+ 
+ let autoOmit1 = document.getElementById("autoOmit1").checked
+ 
+ resultMidi=[]
+ bassMidi=[]
+
+ let tokens=document.getElementById("prog").value.trim().split(/\s+/)
+
+ let prev=null
+ let text=""
+
+ let center=36
+
+ for(let t of tokens){
+
+  let chord=buildChord(t)
+  
+  if(autoOmit1 && chord.length >= 4){
+   
+   let rootMatch = t.match(/^([A-G](?:#|b)?)/)
+   if(rootMatch){
+    
+    let rootPitch = rootMap[rootMatch[1]]
+    
+    chord = chord.filter(n => n !== rootPitch)
+    
+   }
+   
+  }
+
+  if(!chord){alert("error "+t);return}
+
+  if(prev)prev=voiceLead(prev,chord)
+  else prev=chord
+
+  let sorted=sortAsc(chord)
+  
+  
+
+  let notes=[]
+  let midis=[]
+
+  for(let p of sorted){
+
+ let bestMidi=null
+ let bestDist=9999
+
+ for(let o=3;o<=5;o++){
+
+  let m=midi(p,o)
+
+  // 最初のコード
+  if(resultMidi.length===0){
+   bestMidi=midi(p,4)
+   break
+  }
+
+  let prevChord=resultMidi[resultMidi.length-1]
+
+  for(let prev of prevChord){
+
+   let dist=Math.abs(m-prev)
+
+   if(dist<bestDist){
+    bestDist=dist
+    bestMidi=m
+   }
+
+  }
+
+ }
+
+ let octave=Math.floor(bestMidi/12)-1
+ let pitch=((bestMidi%12)+12)%12+1
+
+ notes.push(name(pitch,octave))
+ midis.push(bestMidi)
+
+}
+
+ midis.sort((a,b)=>a-b)
+
+// Maj7修正
+midis = fixMaj7RootTop(midis,t)
+
+resultMidi.push(midis)
+  
+  sorted = fixMaj7RootTop(sorted,t)
+
+  let display=[]
+
+for(let m of midis){
+
+ let p=((m%12)+12)%12+1
+ let o=Math.floor(m/12)-1
+
+ display.push(name(p,o))
+
+}
+
+text+="("+display.join(" ")+")\n"
+
+  let bp=getBassPitch(t)
+
+  bassMidi.push(chooseBassMidi(bp,center))
+
+ }
+
+ document.getElementById("out").textContent=text
+
+}
+
+function fixMaj7RootTop(voicing,chordName){
+
+ // M7コードでなければ何もしない
+ if(!chordName.includes("maj7") && !chordName.includes("M7"))
+  return voicing
+
+ let rootMatch = chordName.match(/^([A-G](?:#|b)?)/)
+ if(!rootMatch) return voicing
+
+ let root = rootMap[rootMatch[1]]
+
+ let sorted = sortAsc(voicing)
+
+ // ルートが最上部なら
+ if(sorted[sorted.length-1] === root){
+
+  sorted.pop()
+  sorted.unshift(root)
+
+ }
+
+ return sorted
+}
+
+function play(){
+
+ let bpm=parseFloat(document.getElementById("bpm").value)||120
+ let beat=120/bpm
+
+ let ctx=new(window.AudioContext||window.webkitAudioContext)()
+ let t=ctx.currentTime
+
+ for(let i=0;i<resultMidi.length;i++){
+
+  // ===== ベース =====
+
+  let bass=bassMidi[i]
+
+  let oscB=ctx.createOscillator()
+  let gB=ctx.createGain()
+
+  oscB.type="triangle"
+
+  oscB.frequency.value=440*Math.pow(2,(bass-69)/12)
+
+  oscB.connect(gB)
+  gB.connect(ctx.destination)
+
+  gB.gain.value=0.5
+
+  oscB.start(t)
+  oscB.stop(t+beat*0.9)
+
+  // ===== コード =====
+
+  for(let m of resultMidi[i]){
+
+   let osc=ctx.createOscillator()
+   let g=ctx.createGain()
+
+   osc.type="sine"
+
+   osc.frequency.value=440*Math.pow(2,(m-69)/12)
+
+   osc.connect(g)
+   g.connect(ctx.destination)
+
+   g.gain.value=0.18
+
+   osc.start(t)
+   osc.stop(t+beat*0.9)
+
+  }
+
+  t+=beat
+
+ }
+
+}
+
+
+prog.addEventListener("input",updateSuggest) //入力監視
+
+prog.addEventListener("keydown",handleKey) //キーボード操作
+
+function currentToken(){ //現在の単語の取得
+
+ let text=prog.value
+ let pos=prog.selectionStart
+
+ let left=text.slice(0,pos)
+
+ return left.split(/\s+/).pop()
+
+}
+
+function detectRoot(text){ //ルートの判定
+
+ text=text.toUpperCase()
+
+ if(text.length===1)
+  return roots.filter(r=>r===text && r.length===1)
+
+ if(text.length===2){
+ 
+  let formatted=text[0].toUpperCase()+text[1].toLowerCase()
+
+  return roots.filter(r=>r===formatted)
+
+ }
+  
+
+ return []
+
+}
+
+function buildCandidates(root){ //候補の生成
+
+ return qualities.map(q=>root+q)
+
+}
+
+function updateSuggest(){ //候補の更新
+
+ let token=currentToken()
+
+ if(!token){
+  suggest.innerHTML=""
+  return
+ }
+
+ let r=detectRoot(token)
+
+ let list=[]
+
+ for(let root of r)
+  list.push(...buildCandidates(root))
+
+ showSuggest(list)
+
+}
+
+function showSuggest(list){ //候補の表示
+
+ suggest.innerHTML=""
+
+ if(list.length===0) return
+ 
+ selectedIndex=-1
+
+ let pos=getCaretPosition()
+
+ suggest.style.left=pos.x+"px"
+ suggest.style.top=pos.y+"px"
+
+ for(let i=0;i<list.length;i++){
+ 
+ let c=list[i]
+
+  let div=document.createElement("div")
+
+  div.textContent=c
+
+  div.onclick=()=>applySuggest(c)
+
+  suggest.appendChild(div)
+
+ }
+
+}
+
+function applySuggest(chord){ //補完処理
+
+ let pos=prog.selectionStart
+ let text=prog.value
+
+ let left=text.slice(0,pos)
+ let right=text.slice(pos)
+
+ let token=left.split(/\s+/).pop()
+
+ left=left.slice(0,left.length-token.length)
+
+ prog.value=left+chord+right
+
+ suggest.innerHTML=""
+ 
+ selectedIndex=-1
+ 
+  // ★追加（キャレット位置修正）
+ let newPos = left.length + chord.length
+ prog.selectionStart = prog.selectionEnd = newPos
+
+
+}
+
+function getCaretPosition(){
+
+ let text=prog.value
+ let pos=prog.selectionStart
+
+ let style=getComputedStyle(prog)
+
+ mirror.style.fontSize=style.fontSize
+ mirror.style.fontFamily=style.fontFamily
+ mirror.style.lineHeight=style.lineHeight
+ mirror.style.padding=style.padding
+ mirror.style.border=style.border
+ mirror.style.width=prog.offsetWidth+"px"
+
+ let before=text.substring(0,pos)
+
+ mirror.textContent=before
+
+ let span=document.createElement("span")
+ span.textContent="|"
+
+ mirror.appendChild(span)
+
+ let rect=span.getBoundingClientRect()
+ let progRect=prog.getBoundingClientRect()
+
+ let lineHeight=parseFloat(style.lineHeight)
+
+ return {
+  x:rect.left,
+  y:rect.top + lineHeight - prog.scrollTop
+ }
+
+}
+
+function highlightSuggest(){ //選択ハイライト関数
+
+ let items=suggest.children
+
+ for(let i=0;i<items.length;i++){
+
+  if(i===selectedIndex)
+   items[i].style.background="#cce5ff"
+  else
+   items[i].style.background=""
+
+ }
+
+ if(selectedIndex>=0){
+
+  let item=items[selectedIndex]
+
+  let itemTop=item.offsetTop
+  let itemBottom=itemTop+item.offsetHeight
+
+  let viewTop=suggest.scrollTop
+  let viewBottom=viewTop+suggest.clientHeight
+
+  if(itemBottom>viewBottom)
+   suggest.scrollTop=itemBottom-suggest.clientHeight
+
+  else if(itemTop<viewTop)
+   suggest.scrollTop=itemTop
+
+ }
+
+}
+
+function handleKey(e){
+
+ let items = suggest.children
+
+ // Enter処理を最優先でブロック
+ if(e.key === "Enter" && items.length > 0){
+
+  e.preventDefault()
+  e.stopPropagation()
+
+  if(selectedIndex >= 0){
+
+   let chord = items[selectedIndex].textContent
+   applySuggest(chord)
+
+  }
+
+  return
+ }
+
+ if(items.length === 0) return
+
+ if(e.key === "ArrowDown"){
+
+  e.preventDefault()
+
+  selectedIndex++
+
+  if(selectedIndex >= items.length)
+   selectedIndex = 0
+
+  highlightSuggest()
+
+ }
+
+ else if(e.key === "ArrowUp"){
+
+  e.preventDefault()
+
+  selectedIndex--
+
+  if(selectedIndex < 0)
+   selectedIndex = items.length - 1
+
+  highlightSuggest()
+
+ }
+
+}
+
+
+
+
+</script>
+
+</body>
+</html>
